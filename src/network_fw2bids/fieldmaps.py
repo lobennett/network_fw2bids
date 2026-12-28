@@ -12,6 +12,15 @@ from flywheel.rest import ApiException
 
 from .errors import PlanningError, ConversionError
 
+# spirec28 writes a higher local field as a negative value; fMRIPrep reads
+# positive Hz as higher. Only this program's sign has been checked.
+CHECKED_RECONSTRUCTION = 'spirec28'
+FIELDMAP_SIGN_FACTOR = -1
+FIELDMAP_SIGN_STATEMENT = (
+    'Positive values mean a higher local magnetic field. The CNI spiral-recon '
+    f'{CHECKED_RECONSTRUCTION} source used the opposite sign; values were multiplied by '
+    f'{FIELDMAP_SIGN_FACTOR} on import.')
+
 
 @dataclass(frozen=True)
 class FieldmapPlan:
@@ -45,11 +54,19 @@ def plan_fieldmap(acquisition, prefix: Path) -> FieldmapPlan:
         selected.append(matches[0])
     if (selected[1].info or {}).get('Units') != 'Hz':
         raise PlanningError('CNI fieldmap must explicitly report Units=Hz')
+    program = reconstruction_program(selected[1])
+    if program != CHECKED_RECONSTRUCTION:
+        raise PlanningError(f'{selected[1].name}: fieldmap sign of reconstruction program '
+                            f'{program or "(not recorded)"} has not been checked; '
+                            f'only {CHECKED_RECONSTRUCTION} is known')
     return FieldmapPlan(acquisition, pfiles[0], *selected, prefix)
 
 
 def import_fieldmap(plan: FieldmapPlan, workspace: Path) -> tuple[list[Path], dict]:
-    """Keep magnitude repeats; remove only trailing singleton axes and header identifiers."""
+    """Reverse the fieldmap sign and keep magnitude values and repeats.
+
+    Trailing singleton axes and header identifiers are removed from both images.
+    """
     images, sources, geometry = [], [], None
     for role, file in (('magnitude', plan.magnitude), ('fieldmap', plan.fieldmap)):
         path = workspace / f'{role}.nii.gz'
@@ -63,6 +80,8 @@ def import_fieldmap(plan: FieldmapPlan, workspace: Path) -> tuple[list[Path], di
             while data.ndim > 3 and data.shape[-1] == 1:
                 data = data[..., 0]
             allowed_dims = (3, 4) if role == 'magnitude' else (3,)
+            if role == 'fieldmap' and data.dtype.kind != 'f':
+                raise ValueError(f'expected floating-point fieldmap, found {data.dtype}')
             if data.ndim not in allowed_dims or not np.isfinite(data).all() or not np.isfinite(image.affine).all():
                 raise ValueError('expected finite 3D fieldmap and 3D/4D magnitude')
             if geometry is not None and (data.shape[:3] != geometry[0] or not np.allclose(image.affine, geometry[1], atol=1e-5, rtol=0)):
@@ -73,23 +92,33 @@ def import_fieldmap(plan: FieldmapPlan, workspace: Path) -> tuple[list[Path], di
             for key in ('descrip', 'aux_file', 'intent_name', 'data_type', 'db_name'):
                 if key in header:
                     header[key] = b''
+            metadata, row = {'Manufacturer': 'GE'}, {}
+            if role == 'fieldmap':
+                data = data * data.dtype.type(FIELDMAP_SIGN_FACTOR)
+                if header['cal_min'] or header['cal_max']:
+                    header['cal_min'], header['cal_max'] = -header['cal_max'], -header['cal_min']
+                metadata.update({'Units': 'Hz', 'FieldmapSignConvention': FIELDMAP_SIGN_STATEMENT})
+                row['sign_factor'] = FIELDMAP_SIGN_FACTOR
             clean = type(image)(data, image.affine, header)
             clean.set_qform(image.get_qform(), int(image.header['qform_code']))
             clean.set_sform(image.get_sform(), int(image.header['sform_code']))
             nib.save(clean, path)
-            metadata = {'Manufacturer': 'GE', 'Units': 'Hz'} if role == 'fieldmap' else {'Manufacturer': 'GE'}
             (workspace / f'{role}.json').write_text(json.dumps(metadata) + '\n')
         except (ApiException, OSError, ValueError, nib.filebasedimages.ImageFileError) as error:
             raise ConversionError(f'could not import CNI {role}: {error}') from error
         images.append(path)
         sources.append({**source_id(file), 'sha256': digest, 'role': role,
-                        'source_shape': original_shape, 'output_shape': list(data.shape)})
-    # Keep reconstruction identity; do not copy its command, patient or exam fields.
-    command = (plan.fieldmap.info or {}).get('SPIREC', {}).get('recon_command', '')
-    executable = re.search(r'\bspirec\d+\b', command)
+                        'source_shape': original_shape, 'output_shape': list(data.shape), **row})
     return images, {'method': 'cni-spiral-import', 'acquisition_id': getattr(plan.acquisition, 'id', None),
                     'pfile': source_id(plan.pfile), 'sources': sources,
-                    'software': {'name': 'CNI spiral-recon', 'reconstruction': executable.group() if executable else 'SPIREC'}}
+                    'software': {'name': 'CNI spiral-recon', 'reconstruction': reconstruction_program(plan.fieldmap)}}
+
+
+def reconstruction_program(file) -> str | None:
+    """Return the spirecNN program named in the recon command; never copy the command itself."""
+    command = ((file.info or {}).get('SPIREC') or {}).get('recon_command')
+    executable = re.search(r'\bspirec\d+\b', command) if isinstance(command, str) else None
+    return executable.group() if executable else None
 
 
 def source_id(file) -> dict:
