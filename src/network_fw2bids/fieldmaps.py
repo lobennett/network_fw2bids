@@ -12,7 +12,7 @@ from flywheel.rest import ApiException
 
 from .errors import PlanningError, ConversionError
 
-# spirec28 writes a higher local field as a negative value; BIDS/fMRIPrep read
+# spirec28 writes a higher local field as a negative value; fMRIPrep reads
 # positive Hz as higher. Only this program's sign has been checked.
 CHECKED_RECONSTRUCTION = 'spirec28'
 FIELDMAP_SIGN_FACTOR = -1
@@ -63,7 +63,10 @@ def plan_fieldmap(acquisition, prefix: Path) -> FieldmapPlan:
 
 
 def import_fieldmap(plan: FieldmapPlan, workspace: Path) -> tuple[list[Path], dict]:
-    """Keep magnitude repeats; remove only trailing singleton axes and header identifiers."""
+    """Reverse the fieldmap sign and keep magnitude values and repeats.
+
+    Trailing singleton axes and header identifiers are removed from both images.
+    """
     images, sources, geometry = [], [], None
     for role, file in (('magnitude', plan.magnitude), ('fieldmap', plan.fieldmap)):
         path = workspace / f'{role}.nii.gz'
