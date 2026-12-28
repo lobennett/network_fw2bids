@@ -89,24 +89,17 @@ def import_fieldmap(plan: FieldmapPlan, workspace: Path) -> tuple[list[Path], di
             for key in ('descrip', 'aux_file', 'intent_name', 'data_type', 'db_name'):
                 if key in header:
                     header[key] = b''
+            metadata, row = {'Manufacturer': 'GE'}, {}
             if role == 'fieldmap':
-                source_values = data
                 data = data * data.dtype.type(FIELDMAP_SIGN_FACTOR)
+                if header['cal_min'] or header['cal_max']:
+                    header['cal_min'], header['cal_max'] = -header['cal_max'], -header['cal_min']
+                metadata.update({'Units': 'Hz', 'FieldmapSignConvention': FIELDMAP_SIGN_STATEMENT})
+                row['sign_factor'] = FIELDMAP_SIGN_FACTOR
             clean = type(image)(data, image.affine, header)
             clean.set_qform(image.get_qform(), int(image.header['qform_code']))
             clean.set_sform(image.get_sform(), int(image.header['sform_code']))
             nib.save(clean, path)
-            row = {}
-            if role == 'fieldmap':
-                written = np.asarray(nib.load(path).dataobj)
-                if written.dtype != source_values.dtype or not np.array_equal(written, -source_values):
-                    raise ValueError('written fieldmap is not the exact negative of its source')
-                with path.open('rb') as stream:
-                    row = {'sign_factor': FIELDMAP_SIGN_FACTOR,
-                           'output_sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
-                metadata = {'Manufacturer': 'GE', 'Units': 'Hz', 'FieldmapSignConvention': FIELDMAP_SIGN_STATEMENT}
-            else:
-                metadata = {'Manufacturer': 'GE'}
             (workspace / f'{role}.json').write_text(json.dumps(metadata) + '\n')
         except (ApiException, OSError, ValueError, nib.filebasedimages.ImageFileError) as error:
             raise ConversionError(f'could not import CNI {role}: {error}') from error

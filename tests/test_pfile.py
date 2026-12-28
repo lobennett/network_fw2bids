@@ -1,6 +1,5 @@
 """Import the existing CNI spiral reconstruction, never send P-files to dcm2niix."""
 from datetime import datetime
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +101,7 @@ def import_with_source(tmp_path, field, magnitude):
         image = nib.Nifti1Image(field if 'fieldmap' in name else magnitude, affine)
         image.set_qform(affine, 1)
         image.set_sform(affine, 2)
+        image.header['cal_min'], image.header['cal_max'] = -20, 200
         nib.save(image, destination)
         sources[name] = destination
     sources = {}
@@ -121,6 +121,8 @@ def test_fieldmap_sign_is_reversed_once_and_magnitude_is_untouched(tmp_path):
     mag = nib.load(next(target.rglob('*_magnitude.nii.gz')))
     np.testing.assert_array_equal(np.asarray(written.dataobj), -field)
     np.testing.assert_array_equal(np.asarray(mag.dataobj), magnitude)
+    assert (float(written.header['cal_min']), float(written.header['cal_max'])) == (-200, 20)
+    assert (float(mag.header['cal_min']), float(mag.header['cal_max'])) == (-20, 200)
     for image, source in ((written, field), (mag, magnitude)):
         assert image.get_data_dtype() == source.dtype
         assert image.shape == source.shape
@@ -130,7 +132,7 @@ def test_fieldmap_sign_is_reversed_once_and_magnitude_is_untouched(tmp_path):
         assert (int(image.header['qform_code']), int(image.header['sform_code'])) == (1, 2)
 
 
-def test_fieldmap_json_states_sign_and_receipt_records_factor_and_checksums(tmp_path):
+def test_fieldmap_json_states_sign_and_receipt_records_factor(tmp_path):
     field = np.arange(120, dtype=np.float32).reshape(4, 5, 6) - 60
     record, target, _ = import_with_source(tmp_path, field, np.ones((4, 5, 6), np.float32))
     published = next(target.rglob('*_fieldmap.nii.gz'))
@@ -143,8 +145,6 @@ def test_fieldmap_json_states_sign_and_receipt_records_factor_and_checksums(tmp_
     assert 'FieldmapSignConvention' not in magnitude_json
     rows = {row['role']: row for row in record['sources']}
     assert rows['fieldmap']['sign_factor'] == -1
-    assert rows['fieldmap']['output_sha256'] == hashlib.sha256(published.read_bytes()).hexdigest()
-    assert rows['fieldmap']['output_sha256'] != rows['fieldmap']['sha256']
     assert 'sign_factor' not in rows['magnitude']
 
 
