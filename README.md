@@ -6,6 +6,14 @@ GE P-file fieldmaps import the existing CNI spiral-recon magnitude and Hz output
 Missing reconstructions must be generated on Flywheel first. Magnitude repeats are
 preserved; singleton dimensions and identifying header/JSON fields are removed.
 
+CNI spiral-recon's `spirec28` writes a higher local magnetic field as a negative
+value, but BIDS and fMRIPrep read a positive value as a higher field. The import
+multiplies the field map by -1, leaves magnitude images unchanged, adds
+`FieldmapSignConvention` to the field map JSON, and records the factor and both
+checksums in the conversion receipt. Planning stops if the field map comes from
+another reconstruction program, or from one it cannot identify, because that
+program's sign has not been checked.
+
 ## Setup
 
 ```bash
